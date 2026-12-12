@@ -13,7 +13,7 @@ permissions:
   contents: write   # to publish the wheel as a release
 
 env:
-  PY_VER: \${{ inputs.python || '3.13' }}
+  PY_VER: ${{ inputs.python || '3.13' }}
   LP_COMMIT: cb4ae524cdc1235226fb2e0e4b7002560ef05f57
 
 jobs:
@@ -79,7 +79,7 @@ jobs:
         run: |
           cd /home/runner/lp
           git clone -q https://github.com/run-llama/liteparse
-          git -C liteparse checkout -q \$LP_COMMIT
+          git -C liteparse checkout -q $LP_COMMIT
           sudo apt-get update -qq
           sudo apt-get install -y -qq libclang-dev
           rustup target add aarch64-linux-android
@@ -90,18 +90,18 @@ jobs:
           # 4. Cross-compile the Python extension (no Tesseract / local OCR models)
           set -e
           export ANDROID_NDK_HOME=/home/runner/lp/android-ndk-r28c
-          export ANDROID_NDK_ROOT=\$ANDROID_NDK_HOME
-          BIN=\$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
-          export CC_aarch64_linux_android=\$BIN/aarch64-linux-android24-clang
-          export CXX_aarch64_linux_android=\$BIN/aarch64-linux-android24-clang++
-          export AR_aarch64_linux_android=\$BIN/llvm-ar
-          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=\$CC_aarch64_linux_android
+          export ANDROID_NDK_ROOT=$ANDROID_NDK_HOME
+          BIN=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          export CC_aarch64_linux_android=$BIN/aarch64-linux-android24-clang
+          export CXX_aarch64_linux_android=$BIN/aarch64-linux-android24-clang++
+          export AR_aarch64_linux_android=$BIN/llvm-ar
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$CC_aarch64_linux_android
           export PDFIUM_LIB_PATH=/home/runner/lp/pdfium/lib PDFIUM_INCLUDE_PATH=/home/runner/lp/pdfium/include
-          export PYO3_CROSS=1 PYO3_CROSS_PYTHON_VERSION=\$PY_VER
+          export PYO3_CROSS=1 PYO3_CROSS_PYTHON_VERSION=$PY_VER
           # Stub so the extension records a dependency on Pydroid's libpython
           mkdir -p /home/runner/lp/stub
-          \$CC_aarch64_linux_android -shared -x c /dev/null -Wl,-soname,libpython\$PY_VER.so -o /home/runner/lp/stub/libpython\$PY_VER.so
-          export RUSTFLAGS="-L native=/home/runner/lp/stub -C link-arg=-Wl,--no-as-needed,-lpython\$PY_VER"
+          $CC_aarch64_linux_android -shared -x c /dev/null -Wl,-soname,libpython$PY_VER.so -o /home/runner/lp/stub/libpython$PY_VER.so
+          export RUSTFLAGS="-L native=/home/runner/lp/stub -C link-arg=-Wl,--no-as-needed,-lpython$PY_VER"
           cd /home/runner/lp/liteparse
           cargo build --release --target aarch64-linux-android -p liteparse-python --no-default-features
       - name: Verify and package
@@ -165,9 +165,8 @@ jobs:
           PY
       - name: Publish release
         env:
-          GH_TOKEN: \${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "build-\${{ github.run_number }}-\${{ github.run_attempt }}" /home/runner/lp/liteparse-*.whl \
-            --repo "\$GITHUB_REPOSITORY" --title "LiteParse wheel (Python \$PY_VER)" \
+          gh release create "build-${{ github.run_number }}-${{ github.run_attempt }}" /home/runner/lp/liteparse-*.whl \
+            --repo "$GITHUB_REPOSITORY" --title "LiteParse wheel (Python $PY_VER)" \
             --notes "pip install the .whl in Pydroid 3"
-
