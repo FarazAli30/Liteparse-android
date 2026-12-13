@@ -103,70 +103,145 @@ jobs:
           $CC_aarch64_linux_android -shared -x c /dev/null -Wl,-soname,libpython$PY_VER.so -o /home/runner/lp/stub/libpython$PY_VER.so
           export RUSTFLAGS="-L native=/home/runner/lp/stub -C link-arg=-Wl,--no-as-needed,-lpython$PY_VER"
           cd /home/runner/lp/liteparse
-          cargo build --release --target aarch64-linux-android -p liteparse-python --no-default-features
+          cargo build --release --target aarch64-linux-android -p liteparse-python --no-default-features --features ocria-nano
+      - name: Download OCR models and ONNX Runtime
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, pathlib, re, urllib.request, zipfile, io
+          W = pathlib.Path("/home/runner/lp")
+          rs = (W/"liteparse/crates/liteparse/src/ocr/ocria/package.rs").read_text()
+          base = re.search(r'MODEL_BASE_URL: &str = "([^"]+)"', rs)[1]
+          ver = re.search(r'OCRIA_NANO_VERSION: &str = "([^"]+)"', rs)[1]
+          pins = re.findall(r'name: "([^"]+)",\s*size: \d+,\s*sha256: "(\w+)"', rs)
+          assert len(pins) > 10, "could not read the model list"
+
+          def get(url):
+              print("GET", url, flush=True)
+              return urllib.request.urlopen(url, timeout=600).read()
+
+          out = W/"models/ocria-nano"
+          (out/"runtime").mkdir(parents=True, exist_ok=True)
+          for name, sha in pins:
+              if name.endswith(".u8.onnx"):
+                  continue  # x86 only
+              data = get(f"{base}/{name}")
+              assert hashlib.sha256(data).hexdigest() == sha, f"checksum mismatch: {name}"
+              (out/name).write_bytes(data)
+          (out/"LICENSE").write_bytes(get(f"{base}/LICENSE"))
+
+          # Microsoft's official Android build of ONNX Runtime
+          ort = "1.31.1"
+          url = f"https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/{ort}/onnxruntime-android-{ort}.aar"
+          aar = get(url)
+          assert hashlib.sha1(aar).hexdigest() == get(url + ".sha1").decode().split()[0]
+          so = zipfile.ZipFile(io.BytesIO(aar)).read("jni/arm64-v8a/libonnxruntime.so")
+          (out/"runtime/libonnxruntime.so").write_bytes(so)
+          (out/"manifest.json").write_text(json.dumps({"package": "ocria-nano", "version": ver, "onnxruntime": ort}))
+          PY
       - name: Verify and package
         run: |
           python3 -m venv /home/runner/lp/venv
-          /home/runner/lp/venv/bin/pip -q install wheel
+          /home/runner/lp/venv/bin/pip -q install wheel pillow
           /home/runner/lp/venv/bin/python - <<'PY'
-          # 5. Verify, then package as a wheel
-          import re, subprocess
-          SRC, WORK = "/home/runner/lp/liteparse", "/home/runner/lp"
-          EXT = SRC + "/target/aarch64-linux-android/release/lib_liteparse.so"
-          PDFIUM = "/home/runner/lp/pdfium/lib/libpdfium.so"
-          BIN = "/home/runner/lp/android-ndk-r28c/toolchains/llvm/prebuilt/linux-x86_64/bin/"
-          rs = open(SRC + "/crates/pdfium-sys/src/dynamic.rs").read()
-          need = set(re.findall(r'load_fn!\(lib, "(\w+)"', rs))
-          have = {w.split("@")[0] for w in subprocess.check_output([BIN+"llvm-nm", "-D", "--defined-only", PDFIUM], text=True).split()}
+          import pathlib, re, shutil, subprocess, sys, os
+          W = pathlib.Path("/home/runner/lp")
+          src = W/"liteparse"
+          BIN = str(W/"android-ndk-r28c/toolchains/llvm/prebuilt/linux-x86_64/bin") + "/"
+          ext = src/"target/aarch64-linux-android/release/lib_liteparse.so"
+          pdfium = W/"pdfium/lib/libpdfium.so"
+
+          need = set(re.findall(r'load_fn!\(lib, "(\w+)"', (src/"crates/pdfium-sys/src/dynamic.rs").read_text()))
+          have = {w.split("@")[0] for w in subprocess.check_output([BIN+"llvm-nm", "-D", "--defined-only", pdfium], text=True).split()}
           assert not need - have, f"PDFium is missing: {need - have}"
-          deps = subprocess.check_output([BIN+"llvm-readelf", "-d", EXT], text=True)
-          print(deps)
-          assert "libpython" in deps, "libpython dependency missing"
+          for lib in (ext, W/"models/ocria-nano/runtime/libonnxruntime.so"):
+              print(lib.name)
+              print(subprocess.check_output([BIN+"llvm-readelf", "-d", lib], text=True))
 
-          # Assemble a pip-installable wheel by hand
-          import shutil, pathlib, re, subprocess, sys
-          src = pathlib.Path(SRC); ver = re.search(r'^version = "([^"]+)"', (src/"packages/python/pyproject.toml").read_text(), re.M)[1]
-          root = pathlib.Path(WORK)/"wheel"; shutil.rmtree(root, ignore_errors=True)
+          ver = re.search(r'^version = "([^"]+)"', (src/"packages/python/pyproject.toml").read_text(), re.M)[1]
+          root = W/"wheel"
+          shutil.rmtree(root, ignore_errors=True)
           pkg = root/"liteparse"
-          shutil.copytree(src/"packages/python/liteparse", pkg, ignore=shutil.ignore_patterns("__pycache__","*.so"))
-          shutil.copy(EXT, pkg/"_liteparse.abi3.so")
-          shutil.copy(PDFIUM, pkg/"libpdfium.so")
-          (pkg/"cli.py").write_text('''"""lit CLI, adjusted for Pydroid 3."""
-          import os, sys, tempfile
+          shutil.copytree(src/"packages/python/liteparse", pkg, ignore=shutil.ignore_patterns("__pycache__", "*.so"))
+          shutil.copy(ext, pkg/"_liteparse.abi3.so")
+          shutil.copy(pdfium, pkg/"libpdfium.so")
+          shutil.copytree(W/"models", pkg/"models")
 
-          os.environ.setdefault("TMPDIR", tempfile.gettempdir())
-          os.environ.setdefault("PDFIUM_LIB_PATH", os.path.dirname(os.path.abspath(__file__)))
+          # Point the library at the files inside the package (CLI and Python API)
+          init = pkg/"__init__.py"
+          doc, rest = init.read_text().split("\n", 1)
+          init.write_text(doc + """
 
-          from liteparse._liteparse import run_cli
+          import os as _os
+          import tempfile as _tempfile
 
+          _here = _os.path.dirname(_os.path.abspath(__file__))
+          _os.environ.setdefault("TMPDIR", _tempfile.gettempdir())
+          _os.environ.setdefault("PDFIUM_LIB_PATH", _here)
+          _os.environ.setdefault("LITEPARSE_MODEL_DIR", _os.path.join(_here, "models"))
+          """ + rest)
 
-          def main() -> None:
-              args = sys.argv[1:]
-              # No built-in OCR in this build: default to --no-ocr
-              if args[:1] in (["parse"], ["batch-parse"]) and not any(
-                  a == "--no-ocr" or a.startswith("--ocr-server-url") for a in args
-              ):
-                  args.append("--no-ocr")
-              try:
-                  run_cli(["lit", *args])
-              except Exception as e:
-                  print(f"Error: {e}", file=sys.stderr)
-                  sys.exit(1)
-
-
-          if __name__ == "__main__":
-              main()
-          ''')
-          info = root/f"liteparse-{ver}.dist-info"; info.mkdir()
+          info = root/f"liteparse-{ver}.dist-info"
+          info.mkdir()
           (info/"METADATA").write_text(f"Metadata-Version: 2.1\nName: liteparse\nVersion: {ver}\n")
-          (info/"WHEEL").write_text("Wheel-Version: 1.0\nRoot-Is-Purelib: false\nTag: py3-none-any\n")
+          build = os.environ.get("GITHUB_RUN_NUMBER", "1")
+          (info/"WHEEL").write_text(f"Wheel-Version: 1.0\nRoot-Is-Purelib: false\nTag: py3-none-any\nBuild: {build}\n")
           (info/"entry_points.txt").write_text("[console_scripts]\nlit = liteparse.cli:main\n")
-          subprocess.check_call([sys.executable, "-m", "wheel", "pack", str(root), "-d", str(WORK)])
+          subprocess.check_call([sys.executable, "-m", "wheel", "pack", str(root), "-d", str(W)])
+
+          # Test files: a picture of text, and the same as a scanned (image-only) PDF
+          from PIL import Image, ImageDraw, ImageFont
+          img = Image.new("RGB", (1240, 600), "white")
+          d = ImageDraw.Draw(img)
+          font = ImageFont.load_default(size=64)
+          d.text((80, 120), "Invoice number 12345", fill="black", font=font)
+          d.text((80, 260), "Hello from Android OCR", fill="black", font=font)
+          (W/"out").mkdir(exist_ok=True)
+          img.save(W/"out/scan.png")
+          img.save(W/"out/scan.pdf", resolution=150)
+          for whl in W.glob("liteparse-*.whl"):
+              shutil.copy(whl, W/"out")
           PY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheel
+          path: /home/runner/lp/out/
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "build-${{ github.run_number }}-${{ github.run_attempt }}" /home/runner/lp/liteparse-*.whl \
-            --repo "$GITHUB_REPOSITORY" --title "LiteParse wheel (Python $PY_VER)" \
-            --notes "pip install the .whl in Pydroid 3"
+          gh release create "ocr-${{ github.run_number }}-${{ github.run_attempt }}" /home/runner/lp/liteparse-*.whl \
+            --repo "$GITHUB_REPOSITORY" --title "LiteParse + OCR (Python $PY_VER)" \
+            --notes "Includes the OCRia-nano models by LlamaIndex, under the OCRia-nano Model License, including its use restrictions: https://huggingface.co/llamaindex/OCRia-nano/blob/main/LICENSE"
+
+  android-test:
+    needs: wheel
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: wheel
+          path: t
+      - name: OCR on Android (Termux, arm64)
+        run: |
+          echo "PY_VER=$PY_VER" > t/env.sh
+          cat > t/test.sh <<'SH'
+          set -e
+          . /t/env.sh
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get -y -o Dpkg::Options::=--force-confnew upgrade
+          apt-get install -y python python-pip patchelf
+          pip install /t/*.whl
+          D=$(python -c 'import liteparse,os;print(os.path.dirname(liteparse.__file__))')
+          V=$(python -c 'import sys;print("%d.%d"%sys.version_info[:2])')
+          # Termux may ship another Python than Pydroid; adjust this test copy only
+          [ "$V" = "$PY_VER" ] || patchelf --replace-needed libpython$PY_VER.so libpython$V.so $D/_liteparse.abi3.so
+          for f in /t/scan.png /t/scan.pdf; do
+            out=$(python -m liteparse.cli parse $f --format markdown)
+            echo "$out"
+            echo "$out" | grep -q 12345
+          done
+          echo "OCR WORKS ON ANDROID"
+          SH
+          chmod -R a+rX t
+          docker run --rm --privileged -v "$PWD/t:/t:ro" termux/termux-docker:aarch64 bash /t/test.sh
