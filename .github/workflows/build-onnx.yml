@@ -69,12 +69,25 @@ jobs:
           curl -fsSL -o protoc.zip https://github.com/protocolbuffers/protobuf/releases/download/v29.2/protoc-29.2-linux-x86_64.zip
           unzip -q protoc.zip -d "$RUNNER_TEMP/protoc"
 
+      - name: Get Android Python (mirror first, with retries)
+        run: |
+          FILE=python-3.13.15-aarch64-linux-android.tar.gz
+          REPO=com/chaquo/python/python/3.13.15
+          mkdir -p "$CACHE"
+          for BASE in https://maven-central.storage-download.googleapis.com/maven2 https://repo.maven.apache.org/maven2; do
+            curl -fSL --retry 5 --retry-delay 60 --retry-all-errors -o "$CACHE/$FILE" "$BASE/$REPO/$FILE" && break
+          done
+          echo "a51d1e153f68f1c40f612a5431e9f79870d993da795173b3d27564e42b056271  $CACHE/$FILE" | sha256sum -c
+        env:
+          CACHE: ${{ runner.temp }}/cibw-cache
+
       - name: Build wheel
         run: |
           pip install cibuildwheel==4.3.5 ninja
           cibuildwheel --platform android --output-dir wheelhouse onnx-1.18.0
         env:
           HOST_PROTOC: ${{ runner.temp }}/protoc/bin/protoc
+          CIBW_CACHE_PATH: ${{ runner.temp }}/cibw-cache
           CIBW_BUILD: cp313-android_arm64_v8a
           CIBW_ARCHS: arm64_v8a
           CIBW_ENVIRONMENT: CMAKE_ARGS="-GNinja -Dprotobuf_BUILD_PROTOC_BINARIES=OFF"
