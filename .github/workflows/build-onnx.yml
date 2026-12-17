@@ -1,0 +1,52 @@
+name: Build onnx for Pydroid3
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # to publish the wheel as a release
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Get onnx source and patch it
+        run: |
+          curl -fsSL -o onnx.tar.gz https://files.pythonhosted.org/packages/3d/60/e56e8ec44ed34006e6d4a73c92a04d9eea6163cc12440e35045aec069175/onnx-1.18.0.tar.gz
+          echo "3d8dbf9e996629131ba3aa1afd1d8239b660d1f830c6688dd7e03157cccd6b9c  onnx.tar.gz" | sha256sum -c
+          tar xzf onnx.tar.gz
+          python patch_onnx.py onnx-1.18.0
+
+      - name: Get protoc for the build machine
+        run: |
+          curl -fsSL -o protoc.zip https://github.com/protocolbuffers/protobuf/releases/download/v29.2/protoc-29.2-linux-x86_64.zip
+          unzip -q protoc.zip -d "$RUNNER_TEMP/protoc"
+
+      - name: Build wheel
+        run: |
+          pip install cibuildwheel==4.3.5 ninja
+          cibuildwheel --platform android --output-dir wheelhouse onnx-1.18.0
+        env:
+          HOST_PROTOC: ${{ runner.temp }}/protoc/bin/protoc
+          CIBW_BUILD: cp313-android_arm64_v8a
+          CIBW_ARCHS: arm64_v8a
+          CIBW_ENVIRONMENT: CMAKE_ARGS="-GNinja -Dprotobuf_BUILD_PROTOC_BINARIES=OFF"
+
+      - name: Retag for Pydroid3
+        run: |
+          pip install wheel
+          python -m wheel tags --python-tag py3 --abi-tag none --platform-tag any --remove wheelhouse/*.whl
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "onnx-${{ github.run_number }}-${{ github.run_attempt }}" wheelhouse/*.whl \
+            --repo "${{ github.repository }}" --title "onnx 1.18.0 for Pydroid3" --notes "Android arm64, Python 3.13" --latest=false
